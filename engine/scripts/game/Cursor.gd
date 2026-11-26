@@ -1,0 +1,369 @@
+extends Spatial
+
+var rpos: Vector2 = Vector2(transform.origin.x, -transform.origin.y)
+
+enum {
+	C_MOUSE = 0
+	C_JOYSTICK = 1
+}
+
+var sh: Vector2 = Vector2(-0.5, -0.5)
+var edgec: float = 0.13125
+var edger: float = 0.13125 - max(0, Rhythia.get("edge_drift"))
+var _face_spin_deg: float = 0.0
+var _face_accum: Vector2 = Vector2.ZERO
+
+var move_mode: int = C_MOUSE
+var can_switch_move_modes: bool = true
+
+func drift_cursor(rx, ry, cx, cy):
+	if Rhythia.enable_drift_cursor:
+		if cx != rx or cy != ry:
+			$Mesh2.visible = true
+			$Mesh2.transform.origin.x = rx - cx
+			$Mesh2.transform.origin.y = -(ry - cy)
+		else: $Mesh2.visible = false
+
+func move_cursor(mdel: Vector2):
+	var rx = rpos.x
+	var ry = rpos.y
+	rx += mdel.x
+	ry += mdel.y
+
+	if Rhythia.mod_hardrock:
+		var hard_cock = edger - 0.6
+		rx = clamp(rx, (0 + sh.x + hard_cock), (3 + sh.x - hard_cock))
+		ry = clamp(ry, (0 + sh.y + hard_cock), (3 + sh.y - hard_cock))
+	else:
+		rx = clamp(rx, (0 + sh.x + edger), (3 + sh.x - edger))
+		ry = clamp(ry, (0 + sh.y + edger), (3 + sh.y - edger))
+
+	rpos.x = rx
+	rpos.y = ry
+
+	var cx = rx
+	var cy = ry
+
+	if Rhythia.mod_hardrock:
+		var hard_cock = edgec - 0.6
+
+
+		cx = clamp(cx, (0 + sh.x + hard_cock), (3 + sh.x - hard_cock))
+		cy = clamp(cy, (0 + sh.y + hard_cock), (3 + sh.y - hard_cock))
+	else:
+		cx = clamp(cx, (0 + sh.x + edgec), (3 + sh.x - edgec))
+		cy = clamp(cy, (0 + sh.y + edgec), (3 + sh.y - edgec))
+
+	transform.origin.x = cx
+	transform.origin.y = -cy
+
+	drift_cursor(rx, ry, cx, cy)
+
+func move_cursor_abs(mdel: Vector2):
+	var rx = mdel.x
+	var ry = mdel.y
+
+	# (a replay's positions were already kept in by the player's own edge drift
+	# when they played: clamped again with the viewer's, a player with edge
+	# drift had their cursor squashed onto the grid's edge)
+	if Rhythia.replaying:
+		pass
+	elif Rhythia.mod_hardrock:
+		var hard_cock = edger - 0.6
+		rx = clamp(rx, (0 + sh.x + hard_cock), (3 + sh.x - hard_cock))
+		ry = clamp(ry, (0 + sh.y + hard_cock), (3 + sh.y - hard_cock))
+	else:
+		rx = clamp(rx, (0 + sh.x + edger), (3 + sh.x - edger))
+		ry = clamp(ry, (0 + sh.y + edger), (3 + sh.y - edger))
+
+	rpos.x = rx
+	rpos.y = ry
+
+	var cx = rx
+	var cy = ry
+
+	if Rhythia.mod_hardrock:
+		var hard_cock = edgec - 0.6
+		cx = clamp(cx, (0 + sh.x + hard_cock), (3 + sh.x - hard_cock))
+		cy = clamp(cy, (0 + sh.y + hard_cock), (3 + sh.y - hard_cock))
+	else:
+		cx = clamp(cx, (0 + sh.x + edgec), (3 + sh.x - edgec))
+		cy = clamp(cy, (0 + sh.y + edgec), (3 + sh.y - edgec))
+
+	transform.origin.x = cx
+	transform.origin.y = -cy
+
+	drift_cursor(rx, ry, cx, cy)
+
+
+onready var absCamera = get_node("../../../AbsCamera")
+
+# Touch prediction (phones, Settings > No Touch Delay): what's on screen is a
+# frame or so behind your finger, so the cursor is put one frame ahead of it
+# along the way it's moving (like phones do for pens). When the finger stops,
+# it's back on the real spot the next frame.
+var _pred := false
+var _pred_vel := Vector2.ZERO # px/s, smoothed
+var _pred_last := Vector2.ZERO
+var _pred_t := 0
+var _pred_ahead := false
+func _predict_input(p: Vector2):
+	var now := OS.get_ticks_usec()
+	var dt := float(now - _pred_t) / 1000000.0
+	if _pred_t > 0 and dt > 0.0005 and dt < 0.1:
+		var v := (p - _pred_last) / dt
+		_pred_vel = _pred_vel.linear_interpolate(v, 0.6)
+	else:
+		_pred_vel = Vector2.ZERO
+	_pred_last = p
+	_pred_t = now
+
+func _predicted_mouse() -> Vector2:
+	var m := get_viewport().get_mouse_position()
+	if not _pred:
+		return m
+	# The touch sample is a little behind your finger, so lead the cursor by the
+	# chosen time. We also add however long it's been since the last sample, so
+	# the cursor keeps gliding between samples instead of freezing until the next
+	# one (smooth on 120 Hz screens). A real touch event snaps it back to truth,
+	# and once the finger pauses or lifts we sit on the real spot and don't drift.
+	var fr: float = 1.0 / max(Engine.get_frames_per_second(), 30.0)
+	var lead: float = Rhythia.mobile_predict_ms / 1000.0
+	var age: float = (float(OS.get_ticks_usec() - _pred_t) / 1000000.0) if _pred_t > 0 else 1.0
+	if age > 1.5 * fr:
+		_pred_ahead = false
+		return m
+	var ahead := _pred_vel * (age + lead)
+	var cap: float = get_viewport().get_visible_rect().size.y * 0.04 # never far off
+	if ahead.length() > cap:
+		ahead = ahead.normalized() * cap
+	_pred_ahead = ahead.length_squared() > 0.25
+	return m + ahead
+
+func get_absolute_position():
+	absCamera.fov = Rhythia.get("fov")
+	var pos = absCamera.project_position(_predicted_mouse(), 3.75) * Rhythia.absolute_scale
+	return Vector2(pos.x, -pos.y) + Vector2(1, 1)
+
+func _input(event: InputEvent):
+	if not Rhythia.replaying and not Rhythia.vr:
+		if can_switch_move_modes:
+			if event is InputEventJoypadMotion:
+				move_mode = C_JOYSTICK
+			elif event is InputEventMouseMotion:
+				move_mode = C_MOUSE
+
+		if move_mode == C_JOYSTICK:
+			var v_strength = (Input.get_action_strength("joy_up") + (Input.get_action_strength("joy_down") * -1)) * -1
+			var h_strength = (Input.get_action_strength("joy_right") + (Input.get_action_strength("joy_left") * -1)) * 1
+			var relative = Vector2(h_strength * 1.5, v_strength * 1.5)
+			var off = Vector2(1, 1)
+			if Rhythia.invert_mouse:
+				move_cursor_abs((relative + off) * -1)
+			else:
+				move_cursor_abs(relative + off)
+		elif not Rhythia.get("cam_unlock") and move_mode == C_MOUSE:
+			visible = true
+			if (event is InputEventMouseMotion):
+				_face_accum += event.relative
+				if _pred:
+					_predict_input(event.position)
+				if Rhythia.invert_mouse:
+					if Rhythia.absolute_mode:
+						move_cursor_abs(get_absolute_position() * -1)
+					else:
+						move_cursor((event.relative * 0.018 * Rhythia.sensitivity) * -1)
+				else:
+					if Rhythia.absolute_mode:
+						move_cursor_abs(get_absolute_position())
+					else:
+						move_cursor(event.relative * 0.018 * Rhythia.sensitivity)
+
+		# (touches are shown by scripts/ui/TouchIndicator.gd now)
+
+var frame: int = Engine.get_frames_drawn()
+var trail_cache: Array = []
+
+var prev_pos
+var prev_rot
+var trail_started = false
+
+var ct: float = 0
+var segt: float = 0
+var segl: float = 0.01
+
+var total_trail_segments = 0
+
+onready var trail_base = get_node("../../CursorTrail")
+
+const MAX_CACHED_TRAIL_SEGMENTS = 200
+func cache_trail(part: Spatial):
+	if trail_cache.has(part):
+		return
+	if trail_cache.size() >= MAX_CACHED_TRAIL_SEGMENTS:
+		total_trail_segments -= 1
+		part.queue_free()
+		return
+	trail_cache.append(part)
+
+func recolor(col: Color):
+	$Mesh.get("material/0").albedo_color = Color(col.r, col.g, col.b, col.a)
+
+var mt = 0
+func check_debug_mouse_toggle():
+	if Input.is_action_just_pressed("debug_enable_mouse"):
+		mt = mt + 1
+		if mt == 1:
+			Input.set_custom_mouse_cursor(null)
+			Input.set_mouse_mode(Input.MOUSE_MODE_CONFINED)
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		if mt == 2:
+			Input.set_custom_mouse_cursor(load("res://assets/images/ui/blank.png"))
+			Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+			if Rhythia.absolute_mode:
+				Input.set_mouse_mode(Input.MOUSE_MODE_CONFINED)
+			else:
+				Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+			mt = 0
+
+func _process(delta):
+	# touch prediction: re-place the cursor every drawn frame so it keeps gliding
+	# between touch samples and settles on the real spot when your finger stops
+	# (get_absolute_position() leads while moving and snaps back once it pauses).
+	if _pred and Rhythia.absolute_mode and not Rhythia.replaying:
+		move_cursor_abs(get_absolute_position() * (-1 if Rhythia.invert_mouse else 1))
+	check_debug_mouse_toggle()
+	frame = Engine.get_frames_drawn()
+	if Rhythia.cursor_spin != 0 and not Rhythia.cursor_face_velocity:
+		$Mesh.rotate_z(deg2rad(-delta * Rhythia.cursor_spin))
+		$Mesh2.rotate_z(deg2rad(-delta * Rhythia.cursor_spin))
+	if Rhythia.cursor_face_velocity:
+		var frame_face = _face_accum
+		_face_accum = Vector2.ZERO
+		if frame_face.length() > 0.05:
+			var turn_speed = clamp(frame_face.length() * 0.012, 0.05, 1.0)
+			var target_deg = rad2deg(Vector2(frame_face.x, -frame_face.y).angle()) - 90
+			var delta_deg = wrapf(target_deg - _face_spin_deg, -180, 180) * turn_speed
+			_face_spin_deg = wrapf(_face_spin_deg + delta_deg, -180, 180)
+			$Mesh.rotate_z(deg2rad(delta_deg))
+	if Rhythia.cursor_color_type == Globals.CURSOR_RAINBOW:
+		$Mesh.get("material/0").albedo_color = Color.from_hsv(Rhythia.rainbow_t * 0.1, 0.65, 1)
+	if Input.is_key_pressed(KEY_C):
+		ct = fmod(ct + delta, 3)
+		global_transform.origin = Vector3(ct - 1.5, sin(ct * 4), global_transform.origin.z)
+
+	if Rhythia.replaying:
+		var p
+		if Rhythia.replay.sv == 1 or Rhythia.replay.autoplayer: p = Rhythia.replay.get_cursor_position(get_parent().ms)
+		else: p = Rhythia.replay.get_cursor_position(get_parent().rms)
+		if Rhythia.replay.sv < 3:
+			transform.origin.x = p.x
+			transform.origin.y = p.y
+		else:
+			move_cursor_abs(Vector2(p.x, p.y))
+
+	if Rhythia.show_cursor and Rhythia.cursor_trail and Rhythia.smart_trail and trail_started:
+		var start_p = global_transform.origin
+		var end_p = prev_pos
+		var start_r = $Mesh.rotation_degrees.x
+		var end_r = prev_rot
+		var p_diff = (start_p - end_p).length()
+		var r_diff = PI * Rhythia.cursor_scale * abs(start_r - end_r) / 360
+		var diff = p_diff
+		if r_diff > p_diff: diff = r_diff
+		var amt = min(ceil(Rhythia.trail_detail * diff), 120)
+		var new = 0
+		var cached = 0
+		for i in range(amt):
+			var trail: Spatial
+			var v = float(i) / float(amt)
+			var pos = lerp(start_p, end_p, v)
+			var rot = lerp(start_r, end_r, v)
+			if trail_cache.size() != 0:
+				trail = trail_cache.pop_front()
+				cached += 1
+			else:
+				trail = trail_base.duplicate()
+				get_node("../..").add_child(trail)
+				trail.connect("cache_me", self, "cache_trail", [trail])
+				total_trail_segments += 1
+				new += 1
+
+			trail.start_smart(v * delta, pos, rot)
+		if $L.visible:
+			$L.text = "amount this frame: %s\nnewly spawned: %s\nfrom cache: %s\n\nwaiting: %s\nactive: %s\ntotal: %s" % [
+				amt,
+				new,
+				cached,
+				trail_cache.size(),
+				total_trail_segments - trail_cache.size(),
+				total_trail_segments
+			]
+		prev_pos = global_transform.origin
+		prev_rot = $Mesh.rotation_degrees.x
+
+func _ready():
+	if not Rhythia.show_cursor: visible = false
+	_pred = Rhythia.device("mobile") and bool(Rhythia.get("mobile_no_delay")) and Rhythia.absolute_mode and not Rhythia.replaying
+
+	if not Rhythia.replaying:
+		if not Rhythia.absolute_mode:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+		else:
+			Input.set_mouse_mode(Input.MOUSE_MODE_CONFINED)
+			Input.set_custom_mouse_cursor(load("res://assets/images/ui/blank.png"))
+	else:
+		Input.set_mouse_mode(Input.MOUSE_MODE_HIDDEN)
+
+	var mat: SpatialMaterial = $Mesh.get("material/0")
+	$Mesh.scale = Vector3(Rhythia.cursor_scale, Rhythia.cursor_scale, Rhythia.cursor_scale)
+	$Mesh2.scale = Vector3(Rhythia.cursor_scale, Rhythia.cursor_scale, Rhythia.cursor_scale)
+	var img = Globals.imageLoader.load_if_exists("user://cursor")
+	if img:
+		mat.albedo_color = Color(1, 1, 1)
+		mat.albedo_texture = img
+
+	mat = get_node("../../CursorTrail/Mesh").get("material/0")
+	var img2 = Globals.imageLoader.load_if_exists("user://trail")
+	if img2: mat.albedo_texture = img2
+	elif img: mat.albedo_texture = img
+
+	img = Globals.imageLoader.load_if_exists("user://touch")
+	if img: $VisualPos/T.texture = img
+
+	$L.visible = ProjectSettings.get_setting("application/config/show_trail_debug")
+
+	prev_pos = global_transform.origin
+	prev_rot = $Mesh.rotation_degrees.x
+
+	if Rhythia.cursor_color_type == Globals.CURSOR_NOTE_COLOR:
+		recolor(Rhythia.selected_colorset.colors[-1])
+		get_parent().connect("hit", self, "recolor")
+	elif Rhythia.cursor_color_type == Globals.CURSOR_CUSTOM_COLOR:
+		recolor(Rhythia.cursor_color)
+
+	if Rhythia.get("cursor_glow"):
+		load("res://scripts/game/CursorGlow.gd").add_to(self, get_parent())
+
+	if Rhythia.cursor_trail:
+		if Rhythia.smart_trail:
+			yield(get_tree(), "idle_frame")
+			Rhythia.trail("song start: making the cursor trail")
+			for i in range(Rhythia.trail_detail * 3.5):
+				var trail = trail_base.duplicate()
+				get_node("../..").add_child(trail)
+				trail.connect("cache_me", self, "cache_trail", [trail])
+				trail_cache.append(trail)
+				trail.start_smart(1, Vector3(0, 0, -4), 0)
+		else:
+			for i in range(Rhythia.trail_detail):
+				var trail: Spatial = trail_base
+				if i != 0:
+					trail = trail.duplicate()
+					get_node("../..").call_deferred("add_child", trail)
+				trail.offset = (i) / float(Rhythia.trail_detail - 1)
+				trail.start()
+	trail_started = true
+func _exit_tree():
+	for n in trail_cache:
+		n.queue_free()

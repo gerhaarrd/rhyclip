@@ -1,0 +1,129 @@
+diff --git a/scripts/Globals.gd b/scripts/Globals.gd
+index 77e20b1..4842d54 100644
+--- a/scripts/Globals.gd
++++ b/scripts/Globals.gd
+@@ -616,7 +616,7 @@ func get_files_recursive(
+ 
+ func notify(type: int, body: String, title: String = "Notification", time: float = 5):
+ 	# (the website's game view shows only the replay: no notices like "Test build")
+-	if load("res://scripts/WebReplay.gd").wanted():
++	if (load("res://scripts/WebReplay.gd").wanted() or load("res://scripts/ReplayRender.gd").wanted()):
+ 		return
+ 	notify_gui.notify(type, body, title, time)
+ 
+@@ -700,7 +700,7 @@ func _ready():
+ 		if not decode.error and decode.result is Dictionary:
+ 			disable_intro = disable_intro or (decode.result.has("disable_intro") and decode.result.disable_intro)
+ 	# (the website's game view of a replay: no intro, WebReplay.gd)
+-	if not disable_intro and not load("res://scripts/WebReplay.gd").wanted():
++	if not disable_intro and not (load("res://scripts/WebReplay.gd").wanted() or load("res://scripts/ReplayRender.gd").wanted()):
+ 
+ 		get_tree().call_deferred("change_scene", "res://scenes/Intro.tscn")
+ 
+diff --git a/scripts/LobbyManager.gd b/scripts/LobbyManager.gd
+index 78f45e9..6f48421 100644
+--- a/scripts/LobbyManager.gd
++++ b/scripts/LobbyManager.gd
+@@ -497,7 +497,7 @@ func transfer_host(target_peer_id: int):
+ var _last_connect_try: int = -100000
+ func _connect_socket() -> bool:
+ 	# (the website's game view of a replay stays offline: WebReplay.gd)
+-	if load("res://scripts/WebReplay.gd").wanted():
++	if (load("res://scripts/WebReplay.gd").wanted() or load("res://scripts/ReplayRender.gd").wanted()):
+ 		return false
+ 	# Background requests (map info etc.) retry at most every 2 s while the
+ 	# server is unreachable; joining/creating a lobby always tries right away.
+diff --git a/scripts/Savia.gd b/scripts/Savia.gd
+index 0400570..a6fae1c 100644
+--- a/scripts/Savia.gd
++++ b/scripts/Savia.gd
+@@ -1596,7 +1596,7 @@ func _set_session_state(state: String):
+ 		return # (a focus / resume event while quitting)
+ 	# the website's game view of a replay keeps no session (closing its browser
+ 	# tab isn't a crash; it's not the player's game): WebReplay.gd
+-	if load("res://scripts/WebReplay.gd").wanted():
++	if load("res://scripts/WebReplay.gd").wanted() or load("res://scripts/ReplayRender.gd").wanted():
+ 		return
+ 	var f := File.new()
+ 	if f.open(Globals.p(SESSION_FILE), File.WRITE) == OK:
+@@ -4420,6 +4420,8 @@ func _load_update_channel():
+ 		tried_test_builds = true
+ 
+ func save_settings(saveFile: String = Globals.p("user://settings.json")):
++	if load("res://scripts/ReplayRender.gd").wanted():
++		return # a video render never writes the player's settings (it applies others in memory)
+ 	save_update_channel()
+ 	# spectating with someone else's settings: yours are what gets written
+ 	var spec = load("res://scripts/SpectateSettings.gd")
+@@ -5752,7 +5754,7 @@ func do_init(_ud = null):
+ 			restart_game(String(chromia_exe))
+ 			return
+ 
+-	if Online.can_self_update():
++	if Online.can_self_update() and not load("res://scripts/ReplayRender.gd").wanted(): # (the replay app's engine copy: no update prompt)
+ 		emit_signal("init_stage_reached", "Check for updates")
+ 		emit_signal("init_stage_num", -1)
+ 		yield(get_tree(), "idle_frame")
+diff --git a/scripts/content/game/Replay.gd b/scripts/content/game/Replay.gd
+index 5ac8068..2544a88 100644
+--- a/scripts/content/game/Replay.gd
++++ b/scripts/content/game/Replay.gd
+@@ -37,6 +37,9 @@ var touches: Array = []
+ var touch_screen: Vector2 = Vector2.ZERO
+ 
+ func replay_error(txt: String):
++	if load("res://scripts/ReplayRender.gd").wanted():
++		load("res://scripts/ReplayRender.gd").fail(txt)
++		return
+ 	Rhythia.get_tree().paused = true
+ 	Globals.confirm_prompt.s_alert.play()
+ 	Globals.confirm_prompt.open(txt, "Error", [{text = "OK"}])
+@@ -270,7 +273,9 @@ func read_data(from_path: String = ""):
+ 			update_debug_text()
+ 			song = Rhythia.selected_song
+ 			Rhythia.lock_song_notes(song) # movers read the map's notes; the star rater may be too
+-			if Rhythia.get("realistic_autoplay") == true:
++			if Engine.has_meta("render_mover"): # a video render picks its own mover (ReplayRender.gd)
++				dance = load(String(Engine.get_meta("render_mover"))).new(song)
++			elif Rhythia.get("realistic_autoplay") == true:
+ 				dance = load("res://scripts/cursordance/Human.gd").new(song)
+ 			else:
+ 				dance = BouncyDanceMover.new(song)
+diff --git a/scripts/game/HUD.gd b/scripts/game/HUD.gd
+index 59f17d0..7296d9d 100644
+--- a/scripts/game/HUD.gd
++++ b/scripts/game/HUD.gd
+@@ -1598,7 +1598,7 @@ func _ready():
+ 	if Rhythia.replaying and not load("res://scripts/WebReplay.gd").wanted():
+ 		if Rhythia.replay.autoplayer: modicons.get_node("Autoplay").visible = true
+ 		else: modicons.get_node("Replaying").visible = true
+-		_build_replay_controls()
++		if not load("res://scripts/ReplayRender.gd").wanted() or load("res://scripts/ReplayRender.gd").viewing(): _build_replay_controls() # (no scrub bar in a rendered video)
+ 
+ 	if Rhythia.mod_nofail: ms += tr("[ NOFAIL ACTIVE ]") + "\n"
+ 	elif Rhythia.health_model == Globals.HP_OLD: ms += "Using old hp model (more hp + fast regen)\n"
+diff --git a/scripts/game/NoteManager.gd b/scripts/game/NoteManager.gd
+index 3a52f50..d76fd5e 100644
+--- a/scripts/game/NoteManager.gd
++++ b/scripts/game/NoteManager.gd
+@@ -915,6 +915,7 @@ func _process(delta: float):
+ 	var u = OS.get_ticks_usec()
+ 	delta = float(u - last_usec) / 1000000.0
+ 	last_usec = u
++	if Engine.has_meta("replay_render_dt"): delta = Engine.get_meta("replay_render_dt") # replay -> video: fixed time per frame (ReplayRender.gd)
+ 
+ 	if Rhythia.vr: do_vr_cursor()
+ 	elif Grid != null and Grid.spectating and Grid.vr_view_on():
+diff --git a/scripts/ui/menu/menu2.gd b/scripts/ui/menu/menu2.gd
+index 65f43a0..b08a393 100644
+--- a/scripts/ui/menu/menu2.gd
++++ b/scripts/ui/menu/menu2.gd
+@@ -2419,6 +2419,8 @@ func idle_status():
+ func _ready():
+ 	# the browser version opened as the website's game view of a replay
+ 	load("res://scripts/WebReplay.gd").menu_opened(get_tree())
++	# tools/replay2mp4: the game renders a replay to video
++	load("res://scripts/ReplayRender.gd").menu_opened(get_tree())
+ 	# menu music lyric volume (Settings > Video & Audio)
+ 	var vocals = preload("res://scripts/ui/menu/MenuVocals.gd").new()
+ 	vocals.name = "MenuVocals"
