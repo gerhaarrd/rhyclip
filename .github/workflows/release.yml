@@ -21,20 +21,28 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build the exe (PyInstaller)
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller ReplayToMP4.spec --noconfirm --distpath out/pyi --workpath out/pyi-work
 
       - name: Assemble the package
         run: |
           $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "rhyclip-$env:GITHUB_REF_NAME" } else { "rhyclip-$($env:GITHUB_SHA.Substring(0,7))" }
           $pkg = "out/Rhyclip"
-          New-Item -ItemType Directory -Force $pkg, "$pkg/bin", dl | Out-Null
+          New-Item -ItemType Directory -Force dl | Out-Null
 
-          # app files (everything tracked except CI config)
-          git ls-files | Where-Object { $_ -notlike '.github/*' } | ForEach-Object {
-            $dst = Join-Path $pkg $_
-            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
-            Copy-Item -LiteralPath $_ $dst
-          }
+          # rhyclip.exe + replay2mp4.exe + _internal, with the engine, art and readme next to them
+          Move-Item out/pyi/rhyclip $pkg
+          New-Item -ItemType Directory -Force "$pkg/bin" | Out-Null
+          Copy-Item -Recurse engine, assets "$pkg/"
+          Copy-Item README.md "$pkg/"
 
           # Godot 3.5.3
           Invoke-WebRequest $env:GODOT_URL -OutFile dl/godot.zip
@@ -48,6 +56,11 @@ jobs:
 
           if (-not (Test-Path "$pkg/bin/Godot_v3.5.3-stable_win64.exe")) { throw "Godot missing" }
           if (-not (Test-Path "$pkg/engine/.import")) { throw "engine/.import missing" }
+          if (-not (Test-Path "$pkg/rhyclip.exe")) { throw "rhyclip.exe missing" }
+
+          # smoke test: the frozen CLI starts
+          & "$pkg/replay2mp4.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "replay2mp4.exe --help failed" }
 
           Compress-Archive -Path $pkg -DestinationPath "out/$name.zip"
           "ZIP=out/$name.zip" >> $env:GITHUB_ENV
@@ -61,7 +74,7 @@ jobs:
 
       - name: Keep the zip as an artifact
         if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: ${{ env.ZIPNAME }}
           path: ${{ env.ZIP }}

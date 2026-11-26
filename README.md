@@ -10,8 +10,9 @@ Rhythia (`.rhm`) and `.sspm` maps are accepted too.
 
 ## Install
 
-**Easiest:** download the latest zip from [Releases](../../releases). It already has Godot and ffmpeg in `bin/`.
-Extract it, run `pip install -r requirements.txt` (customtkinter, numpy, pillow) and open `ReplayToMP4.bat`.
+**Easiest:** download the latest zip from [Releases](../../releases), extract it and open `rhyclip.exe`.
+No Python needed: Godot and ffmpeg are already in `bin/`, and `replay2mp4.exe` is the command line
+(same options as `replay2mp4.py` below).
 
 **From source:** clone the repo, `pip install -r requirements.txt`, and put these in `bin/` (they're too big for the repo):
 
@@ -20,8 +21,8 @@ Extract it, run `pip install -r requirements.txt` (customtkinter, numpy, pillow)
 
 ### Making a release
 
-Push a version tag and GitHub Actions ([release.yml](.github/workflows/release.yml)) builds the zip
-(repo files + Godot + ffmpeg) and publishes it as a release:
+Push a version tag and GitHub Actions ([release.yml](.github/workflows/release.yml)) builds the exes with PyInstaller
+(`ReplayToMP4.spec`), bundles them with `engine/`, `assets/`, Godot and ffmpeg, and publishes the zip as a release:
 
     git tag v1.0.0
     git push origin v1.0.0

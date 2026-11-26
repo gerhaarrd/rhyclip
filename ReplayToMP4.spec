@@ -41,10 +41,30 @@ exe = EXE(
     entitlements_file=None,
     icon=['assets/icon.ico'],
 )
+# command line (replay2mp4.exe), shares the same _internal folder as the window
+cli_a = Analysis(['replay2mp4.py'], pathex=[], binaries=[], datas=[], hiddenimports=[], hookspath=[],
+                 hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False, optimize=0)
+cli_exe = EXE(
+    PYZ(cli_a.pure),
+    cli_a.scripts,
+    [],
+    exclude_binaries=True,
+    name='replay2mp4',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,
+    icon=['assets/icon.ico'],
+)
+
 coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
+    cli_exe,
+    cli_a.binaries,
+    cli_a.datas,
     strip=False,
     upx=True,
     upx_exclude=[],
