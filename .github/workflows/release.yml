@@ -1,0 +1,67 @@
+name: Release
+
+# Push a tag like v1.0.0 to build the package and publish it as a GitHub release.
+# "Run workflow" (manual) builds the same zip and keeps it as a workflow artifact, without releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_URL: https://github.com/godotengine/godot/releases/download/3.5.3-stable/Godot_v3.5.3-stable_win64.exe.zip
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble the package
+        run: |
+          $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "rhyclip-$env:GITHUB_REF_NAME" } else { "rhyclip-$($env:GITHUB_SHA.Substring(0,7))" }
+          $pkg = "out/Rhyclip"
+          New-Item -ItemType Directory -Force $pkg, "$pkg/bin", dl | Out-Null
+
+          # app files (everything tracked except CI config)
+          git ls-files | Where-Object { $_ -notlike '.github/*' } | ForEach-Object {
+            $dst = Join-Path $pkg $_
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Copy-Item -LiteralPath $_ $dst
+          }
+
+          # Godot 3.5.3
+          Invoke-WebRequest $env:GODOT_URL -OutFile dl/godot.zip
+          Expand-Archive dl/godot.zip -DestinationPath "$pkg/bin"
+
+          # ffmpeg (BtbN GPL build, includes NVENC)
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile dl/ffmpeg.zip
+          Expand-Archive dl/ffmpeg.zip -DestinationPath dl/ffmpeg
+          Copy-Item (Get-ChildItem dl/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName "$pkg/bin/ffmpeg.exe"
+          Get-ChildItem dl/ffmpeg -Recurse -Filter LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination "$pkg/bin/FFMPEG-LICENSE.txt"
+
+          if (-not (Test-Path "$pkg/bin/Godot_v3.5.3-stable_win64.exe")) { throw "Godot missing" }
+          if (-not (Test-Path "$pkg/engine/.import")) { throw "engine/.import missing" }
+
+          Compress-Archive -Path $pkg -DestinationPath "out/$name.zip"
+          "ZIP=out/$name.zip" >> $env:GITHUB_ENV
+          "ZIPNAME=$name" >> $env:GITHUB_ENV
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME $env:ZIP --title "Rhyclip $env:GITHUB_REF_NAME" --generate-notes
+
+      - name: Keep the zip as an artifact
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIPNAME }}
+          path: ${{ env.ZIP }}
